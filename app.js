@@ -478,35 +478,65 @@ function bridgeSetRate(speed) {
 }
 
 let bridgeHintShown = false;
+let rateRequestSeq = 0;
+
+function nearestNativeRate(speed) {
+  let available = [];
+  try {
+    available = player && player.getAvailablePlaybackRates
+      ? player.getAvailablePlaybackRates().map(Number).filter(Number.isFinite)
+      : [];
+  } catch {}
+
+  if (!available.length) return Math.min(speed, 2);
+  return available.reduce((best, candidate) =>
+    Math.abs(candidate - speed) < Math.abs(best - speed) ? candidate : best,
+    available[0]
+  );
+}
+
 function applyPlaybackRate(speed) {
   if (!ready || !player || !player.setPlaybackRate) return;
 
-  // The official iframe player normally exposes speeds up to 2x. Use that
-  // native limit while the optional extension applies higher rates directly
-  // to the real <video> element inside the cross-origin YouTube frame.
-  const nativeRate = Math.min(speed, 2);
-  try { player.setPlaybackRate(nativeRate); } catch {}
+  const requested = Math.min(4, Math.max(0.25, Number(speed) || 1));
+  const requestSeq = ++rateRequestSeq;
 
-  if (speed > 2 || bridgeActive) {
-    const requested = speed;
-    bridgeSetRate(speed).then(res => {
-      if (!ready || !player || rate !== requested || fastOn) return;
+  // Fast mode uses a real HTMLVideoElement, so it can apply every listed rate
+  // directly without the YouTube iframe API or the extension bridge.
+  if (fastOn && fastV) {
+    try { fastV.playbackRate = requested; } catch {}
+    return;
+  }
+
+  // YouTube's iframe API accepts only the rates exposed by the current video.
+  // Use the closest native rate as a fallback for custom values such as 0.85x
+  // and let the extension apply the exact requested rate when it is available.
+  const nativeRate = nearestNativeRate(requested);
+  const applyNativeRate = () => {
+    if (requestSeq !== rateRequestSeq || !ready || !player || fastOn) return;
+    try { player.setPlaybackRate(nativeRate); } catch {}
+  };
+
+  // Re-apply after the player has processed the current rate-change event.
+  // This avoids losing a command while YouTube is synchronizing playback.
+  applyNativeRate();
+  [120, 420].forEach(delay => setTimeout(applyNativeRate, delay));
+
+  const needsBridge = requested > 2 || bridgeActive || Math.abs(nativeRate - requested) > 0.01;
+  if (needsBridge) {
+    bridgeSetRate(requested).then(res => {
+      if (requestSeq !== rateRequestSeq || !ready || !player || rate !== requested || fastOn) return;
       if (res && res.ok) {
         bridgeActive = true;
         bridgeHintShown = false;
         if (els.speedHelp) els.speedHelp.hidden = true;
-        // Do not show an automatic toast when a saved speed is restored.
         return;
       }
 
       bridgeActive = false;
-      if (speed > 2) {
-        if (els.speedHelp) els.speedHelp.hidden = false;
-        // Keep the download link available without interrupting the page.
-        bridgeHintShown = true;
-      } else if (els.speedHelp) {
-        els.speedHelp.hidden = true;
-      }
+      const needsExtendedRate = requested > 2 || Math.abs(nativeRate - requested) > 0.01;
+      if (els.speedHelp) els.speedHelp.hidden = !needsExtendedRate;
+      if (needsExtendedRate) bridgeHintShown = true;
     });
   } else if (els.speedHelp) {
     els.speedHelp.hidden = true;
@@ -515,6 +545,10 @@ function applyPlaybackRate(speed) {
 
 function setSpeed(r) {
   r = Math.min(4, Math.max(0.25, Number(r) || 1));
+  if (r === rate) {
+    els.speed.value = String(rate);
+    return;
+  }
   rate = r;
   store.set('rate', r);
   els.speed.value = String(r);
@@ -549,13 +583,49 @@ function toggleLoop() {
   toast(loop ? 'Loop on' : 'Loop off');
 }
 
-function toggleFull() {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else if (els.player.requestFullscreen) els.player.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+function currentFullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
 }
-document.addEventListener('fullscreenchange', () => {
-  setIcon(els.full, document.fullscreenElement ? 'exitFull' : 'full');
-});
+
+function exitFullscreen() {
+  const exit = document.exitFullscreen || document.webkitExitFullscreen;
+  if (!exit) return;
+  try {
+    const result = exit.call(document);
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch {}
+}
+
+function toggleFull() {
+  if (currentFullscreenElement()) {
+    exitFullscreen();
+    return;
+  }
+
+  const request = els.player.requestFullscreen || els.player.webkitRequestFullscreen;
+  if (!request) return;
+  try {
+    const result = request.call(els.player, { navigationUI: 'hide' });
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch {}
+}
+
+function syncFullscreenIcon() {
+  setIcon(els.full, currentFullscreenElement() ? 'exitFull' : 'full');
+}
+
+document.addEventListener('fullscreenchange', syncFullscreenIcon);
+document.addEventListener('webkitfullscreenchange', syncFullscreenIcon);
+
+// Escape can be consumed by a focused control (for example, the speed menu).
+// Handle it in the capture phase so the player always exits fullscreen.
+document.addEventListener('keydown', e => {
+  if ((e.key === 'Escape' || e.key === 'Esc') && currentFullscreenElement()) {
+    e.preventDefault();
+    e.stopPropagation();
+    exitFullscreen();
+  }
+}, true);
 
 function toggleTheater() {
   const on = document.body.classList.toggle('theater');
@@ -1819,7 +1889,12 @@ els.prev.addEventListener('click', () => ready && player.previousVideo());
 els.next.addEventListener('click', () => ready && player.nextVideo());
 els.mute.addEventListener('click', toggleMute);
 els.vol.addEventListener('input', () => setVolume(+els.vol.value));
-els.speed.addEventListener('change', () => setSpeed(+els.speed.value));
+function handleSpeedSelection() {
+  setSpeed(+els.speed.value);
+  if (document.activeElement === els.speed) els.speed.blur();
+}
+els.speed.addEventListener('input', handleSpeedSelection);
+els.speed.addEventListener('change', handleSpeedSelection);
 els.quality.addEventListener('change', () => {
   prefQuality = els.quality.value;
   store.set('quality', prefQuality);
