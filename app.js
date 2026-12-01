@@ -245,7 +245,6 @@ async function play(raw, options = {}) {
       onStateChange: e => { if (!fastOn) onState(e); },
       onError: e => { if (!fastOn) onError(e); },
       onPlaybackQualityChange: e => { if (!fastOn) onQuality(e); },
-      onPlaybackRateChange: e => { if (!fastOn) onPlaybackRateChanged(e); }
     }
   };
   if (info.id) opts.videoId = info.id;
@@ -481,19 +480,14 @@ function bridgeSetRate(speed) {
 let bridgeHintShown = false;
 let rateRequestSeq = 0;
 
-function nearestNativeRate(speed) {
-  let available = [];
+function availableNativeRates() {
   try {
-    available = player && player.getAvailablePlaybackRates
+    return player && player.getAvailablePlaybackRates
       ? player.getAvailablePlaybackRates().map(Number).filter(Number.isFinite)
       : [];
-  } catch {}
-
-  if (!available.length) return Math.min(speed, 2);
-  return available.reduce((best, candidate) =>
-    Math.abs(candidate - speed) < Math.abs(best - speed) ? candidate : best,
-    available[0]
-  );
+  } catch {
+    return [];
+  }
 }
 
 function applyPlaybackRate(speed) {
@@ -502,39 +496,29 @@ function applyPlaybackRate(speed) {
   const requested = Math.min(4, Math.max(0.25, Number(speed) || 1));
   const requestSeq = ++rateRequestSeq;
 
-  // Fast mode uses a real HTMLVideoElement, so it can apply every listed rate
-  // directly without the YouTube iframe API or the extension bridge.
+  // Fast mode uses a real HTMLVideoElement and supports every listed rate.
   if (fastOn && fastV) {
     try { fastV.playbackRate = requested; } catch {}
     return;
   }
 
-  // YouTube's iframe API accepts only the rates exposed by the current video.
-  // Use the closest native rate as a fallback for custom values such as 0.85x
-  // and let the extension apply the exact requested rate when it is available.
-  const nativeRate = nearestNativeRate(requested);
+  const nativeRates = availableNativeRates();
+  const needsBridge = requested > 2 || bridgeActive ||
+    (nativeRates.length > 0 && !nativeRates.some(value => Math.abs(value - requested) < 0.01));
+
   const applyNativeRate = () => {
     if (requestSeq !== rateRequestSeq || !ready || !player || fastOn) return;
-    try {
-      // Re-check supported rates on every retry. YouTube can finish exposing
-      // the current video's rate list after the first selection.
-      const targetRate = nearestNativeRate(requested);
-      const actualRate = typeof player.getPlaybackRate === 'function'
-        ? Number(player.getPlaybackRate())
-        : NaN;
-      if (!Number.isFinite(actualRate) || Math.abs(actualRate - targetRate) > 0.01) {
-        player.setPlaybackRate(targetRate);
-      }
-    } catch {
-      try { player.setPlaybackRate(nearestNativeRate(requested)); } catch {}
-    }
+    // Pass the requested value directly. The YouTube API chooses its valid
+    // fallback rate; pre-selecting a "nearest" value can choose an unsupported
+    // speed and prevent later changes from being applied correctly.
+    try { player.setPlaybackRate(requested); } catch {}
   };
 
-  // YouTube may ignore an early rate request while its player is synchronizing.
-  // Retry briefly and stop as soon as a newer speed selection is made.
-  [0, 180, 500, 1000].forEach(delay => setTimeout(applyNativeRate, delay));
+  // Apply immediately and once more after the iframe processes the request.
+  // A newer user selection invalidates this retry.
+  applyNativeRate();
+  setTimeout(applyNativeRate, 280);
 
-  const needsBridge = requested > 2 || bridgeActive || Math.abs(nativeRate - requested) > 0.01;
   if (needsBridge) {
     bridgeSetRate(requested).then(res => {
       if (requestSeq !== rateRequestSeq || !ready || !player || rate !== requested || fastOn) return;
@@ -546,7 +530,8 @@ function applyPlaybackRate(speed) {
       }
 
       bridgeActive = false;
-      const needsExtendedRate = requested > 2 || Math.abs(nativeRate - requested) > 0.01;
+      const needsExtendedRate = requested > 2 ||
+        (nativeRates.length > 0 && !nativeRates.some(value => Math.abs(value - requested) < 0.01));
       if (els.speedHelp) els.speedHelp.hidden = !needsExtendedRate;
       if (needsExtendedRate) bridgeHintShown = true;
     });
@@ -1915,11 +1900,6 @@ els.mute.addEventListener('click', toggleMute);
 els.vol.addEventListener('input', () => setVolume(+els.vol.value));
 function handleSpeedSelection() {
   setSpeed(+els.speed.value);
-  // Wait until the browser has committed the selected option before
-  // releasing focus, so the change is not interrupted.
-  setTimeout(() => {
-    if (document.activeElement === els.speed) els.speed.blur();
-  }, 0);
 }
 els.speed.addEventListener('change', handleSpeedSelection);
 els.quality.addEventListener('change', () => {
