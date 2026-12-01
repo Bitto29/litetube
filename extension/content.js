@@ -46,6 +46,7 @@
 
   let desiredRate = null;
   let observer = null;
+  let latestRequestSeq = 0;
   const tracked = new WeakSet();
 
   function setVideoRate(video) {
@@ -57,7 +58,15 @@
   }
 
   function trackVideo(video) {
-    if (!(video instanceof HTMLVideoElement) || tracked.has(video)) return;
+    if (!(video instanceof HTMLVideoElement)) return;
+
+    // Existing videos must receive every new speed selection too.
+    // The previous early return skipped this, so only the first change worked.
+    if (tracked.has(video)) {
+      setVideoRate(video);
+      return;
+    }
+
     tracked.add(video);
     video.addEventListener('ratechange', () => {
       if (desiredRate == null || Math.abs(video.playbackRate - desiredRate) <= 0.015) return;
@@ -94,6 +103,25 @@
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || message.type !== 'LITETUBE_APPLY_RATE_IN_FRAME') return;
+
+    // Requests may complete out of order while the service worker locates
+    // the embed frame. Ignore an older command instead of restoring stale speed.
+    const requestMatch = String(message.requestId || '').match(/^r(\\d+)$/);
+    if (requestMatch) {
+      const requestSeq = Number(requestMatch[1]);
+      if (requestSeq < latestRequestSeq) {
+        sendResponse({
+          ok: true,
+          rate: desiredRate,
+          stale: true,
+          frame: location.hostname,
+          foundVideo: !!document.querySelector('video')
+        });
+        return;
+      }
+      latestRequestSeq = requestSeq;
+    }
+
     setDesiredRate(message.rate);
     sendResponse({
       ok: true,
