@@ -244,7 +244,8 @@ async function play(raw, options = {}) {
       onReady,
       onStateChange: e => { if (!fastOn) onState(e); },
       onError: e => { if (!fastOn) onError(e); },
-      onPlaybackQualityChange: e => { if (!fastOn) onQuality(e); }
+      onPlaybackQualityChange: e => { if (!fastOn) onQuality(e); },
+      onPlaybackRateChange: e => { if (!fastOn) onPlaybackRateChanged(e); }
     }
   };
   if (info.id) opts.videoId = info.id;
@@ -514,13 +515,24 @@ function applyPlaybackRate(speed) {
   const nativeRate = nearestNativeRate(requested);
   const applyNativeRate = () => {
     if (requestSeq !== rateRequestSeq || !ready || !player || fastOn) return;
-    try { player.setPlaybackRate(nativeRate); } catch {}
+    try {
+      // Re-check supported rates on every retry. YouTube can finish exposing
+      // the current video's rate list after the first selection.
+      const targetRate = nearestNativeRate(requested);
+      const actualRate = typeof player.getPlaybackRate === 'function'
+        ? Number(player.getPlaybackRate())
+        : NaN;
+      if (!Number.isFinite(actualRate) || Math.abs(actualRate - targetRate) > 0.01) {
+        player.setPlaybackRate(targetRate);
+      }
+    } catch {
+      try { player.setPlaybackRate(nearestNativeRate(requested)); } catch {}
+    }
   };
 
-  // Re-apply after the player has processed the current rate-change event.
-  // This avoids losing a command while YouTube is synchronizing playback.
-  applyNativeRate();
-  [120, 420].forEach(delay => setTimeout(applyNativeRate, delay));
+  // YouTube may ignore an early rate request while its player is synchronizing.
+  // Retry briefly and stop as soon as a newer speed selection is made.
+  [0, 180, 500, 1000].forEach(delay => setTimeout(applyNativeRate, delay));
 
   const needsBridge = requested > 2 || bridgeActive || Math.abs(nativeRate - requested) > 0.01;
   if (needsBridge) {
@@ -545,15 +557,27 @@ function applyPlaybackRate(speed) {
 
 function setSpeed(r) {
   r = Math.min(4, Math.max(0.25, Number(r) || 1));
-  if (r === rate) {
-    els.speed.value = String(rate);
-    return;
-  }
   rate = r;
   store.set('rate', r);
   els.speed.value = String(r);
-  if (!ready) return;
-  applyPlaybackRate(r);
+  // Always re-apply, even when the saved value is unchanged. The YouTube
+  // iframe can reset its internal rate without changing this stored value.
+  if (ready) applyPlaybackRate(r);
+}
+
+function onPlaybackRateChanged(e) {
+  const actualRate = Number(e && e.data);
+  if (!ready || fastOn || !Number.isFinite(actualRate)) return;
+
+  const expectedRate = nearestNativeRate(rate);
+  if (Math.abs(actualRate - expectedRate) < 0.01) return;
+
+  // The iframe reported a different rate than the one requested. Correct it
+  // once after its current event cycle, unless the user has chosen another rate.
+  const requested = rate;
+  setTimeout(() => {
+    if (ready && !fastOn && rate === requested) applyPlaybackRate(requested);
+  }, 180);
 }
 function stepSpeed(dir) {
   const i = speedList.indexOf(rate);
@@ -1891,9 +1915,12 @@ els.mute.addEventListener('click', toggleMute);
 els.vol.addEventListener('input', () => setVolume(+els.vol.value));
 function handleSpeedSelection() {
   setSpeed(+els.speed.value);
-  if (document.activeElement === els.speed) els.speed.blur();
+  // Wait until the browser has committed the selected option before
+  // releasing focus, so the change is not interrupted.
+  setTimeout(() => {
+    if (document.activeElement === els.speed) els.speed.blur();
+  }, 0);
 }
-els.speed.addEventListener('input', handleSpeedSelection);
 els.speed.addEventListener('change', handleSpeedSelection);
 els.quality.addEventListener('change', () => {
   prefQuality = els.quality.value;
