@@ -479,6 +479,7 @@ function bridgeSetRate(speed) {
 
 let bridgeHintShown = false;
 let rateRequestSeq = 0;
+let bridgeRequestsPending = 0;
 
 function availableNativeRates() {
   try {
@@ -503,7 +504,7 @@ function applyPlaybackRate(speed) {
   }
 
   const nativeRates = availableNativeRates();
-  const needsBridge = requested > 2 || bridgeActive ||
+  const needsBridge = requested > 2 || bridgeActive || bridgeRequestsPending > 0 ||
     (nativeRates.length > 0 && !nativeRates.some(value => Math.abs(value - requested) < 0.01));
 
   const applyNativeRate = () => {
@@ -520,20 +521,26 @@ function applyPlaybackRate(speed) {
   setTimeout(applyNativeRate, 280);
 
   if (needsBridge) {
+    bridgeRequestsPending++;
     bridgeSetRate(requested).then(res => {
+      bridgeRequestsPending = Math.max(0, bridgeRequestsPending - 1);
+
+      // Remember that the bridge is present even when this response belongs
+      // to an older selection. Newer selections are also sent while a request
+      // is pending, so an old response cannot leave the iframe on a stale rate.
+      if (res && res.ok) bridgeActive = true;
+
       if (requestSeq !== rateRequestSeq || !ready || !player || rate !== requested || fastOn) return;
       if (res && res.ok) {
-        bridgeActive = true;
         bridgeHintShown = false;
         if (els.speedHelp) els.speedHelp.hidden = true;
         return;
       }
 
-      bridgeActive = false;
       const needsExtendedRate = requested > 2 ||
         (nativeRates.length > 0 && !nativeRates.some(value => Math.abs(value - requested) < 0.01));
-      if (els.speedHelp) els.speedHelp.hidden = !needsExtendedRate;
-      if (needsExtendedRate) bridgeHintShown = true;
+      if (els.speedHelp) els.speedHelp.hidden = bridgeActive ? true : !needsExtendedRate;
+      if (needsExtendedRate && !bridgeActive) bridgeHintShown = true;
     });
   } else if (els.speedHelp) {
     els.speedHelp.hidden = true;
