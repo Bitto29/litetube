@@ -106,7 +106,7 @@
 
     // Requests may complete out of order while the service worker locates
     // the embed frame. Ignore an older command instead of restoring stale speed.
-    const requestMatch = String(message.requestId || '').match(/^r(\\d+)$/);
+    const requestMatch = String(message.requestId || '').match(/^r(\d+)$/);
     if (requestMatch) {
       const requestSeq = Number(requestMatch[1]);
       if (requestSeq < latestRequestSeq) {
