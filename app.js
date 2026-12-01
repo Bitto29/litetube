@@ -550,20 +550,6 @@ function setSpeed(r) {
   if (ready) applyPlaybackRate(r);
 }
 
-function onPlaybackRateChanged(e) {
-  const actualRate = Number(e && e.data);
-  if (!ready || fastOn || !Number.isFinite(actualRate)) return;
-
-  const expectedRate = nearestNativeRate(rate);
-  if (Math.abs(actualRate - expectedRate) < 0.01) return;
-
-  // The iframe reported a different rate than the one requested. Correct it
-  // once after its current event cycle, unless the user has chosen another rate.
-  const requested = rate;
-  setTimeout(() => {
-    if (ready && !fastOn && rate === requested) applyPlaybackRate(requested);
-  }, 180);
-}
 function stepSpeed(dir) {
   const i = speedList.indexOf(rate);
   const n = Math.min(speedList.length - 1, Math.max(0, (i < 0 ? 3 : i) + dir));
