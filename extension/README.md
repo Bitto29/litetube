@@ -21,3 +21,4 @@ The YouTube iframe is cross-origin, so LiteTube's site JavaScript cannot directl
 - The extension only changes the speed of a video that the embedded YouTube player is already able to play. It does not bypass YouTube sign-in checks, DRM, private-video restrictions, or regional restrictions.
 - If speeds above 2× are selected without the extension, LiteTube keeps the selected speed but the YouTube player remains capped at its native limit and displays an **Enable 4×** link.
 - After updating the extension files, reload the extension on `chrome://extensions` / `edge://extensions`, then refresh LiteTube.
+- Standard Android Chrome does not support desktop Chrome extensions. Without an extension-capable browser, the normal embedded YouTube player is limited to 2×; exceeding that limit requires a different playback architecture.
