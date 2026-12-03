@@ -504,8 +504,9 @@ function applyPlaybackRate(speed) {
   }
 
   const nativeRates = availableNativeRates();
-  const needsBridge = requested > 2 || bridgeActive || bridgeRequestsPending > 0 ||
+  const needsExtendedRate = requested > 2 ||
     (nativeRates.length > 0 && !nativeRates.some(value => Math.abs(value - requested) < 0.01));
+  const needsBridge = needsExtendedRate || bridgeActive || bridgeRequestsPending > 0;
 
   const applyNativeRate = () => {
     if (requestSeq !== rateRequestSeq || !ready || !player || fastOn) return;
@@ -525,25 +526,39 @@ function applyPlaybackRate(speed) {
     bridgeSetRate(requested).then(res => {
       bridgeRequestsPending = Math.max(0, bridgeRequestsPending - 1);
 
-      // Remember that the bridge is present even when this response belongs
-      // to an older selection. Newer selections are also sent while a request
-      // is pending, so an old response cannot leave the iframe on a stale rate.
-      if (res && res.ok) bridgeActive = true;
-
+      // Ignore responses for older selections. A stale failure must not mark
+      // a working bridge as unavailable, and a stale success must not hide a
+      // warning for the latest selection.
       if (requestSeq !== rateRequestSeq || !ready || !player || rate !== requested || fastOn) return;
+
       if (res && res.ok) {
+        bridgeActive = true;
         bridgeHintShown = false;
-        if (els.speedHelp) els.speedHelp.hidden = true;
+        if (els.speedHelp) {
+          els.speedHelp.hidden = true;
+          els.speedHelp.removeAttribute('title');
+        }
         return;
       }
 
-      const needsExtendedRate = requested > 2 ||
-        (nativeRates.length > 0 && !nativeRates.some(value => Math.abs(value - requested) < 0.01));
-      if (els.speedHelp) els.speedHelp.hidden = bridgeActive ? true : !needsExtendedRate;
-      if (needsExtendedRate && !bridgeActive) bridgeHintShown = true;
+      bridgeActive = false;
+      if (els.speedHelp) {
+        els.speedHelp.hidden = !needsExtendedRate;
+        if (needsExtendedRate) {
+          const reason = res && res.reason ? ' (' + res.reason + ')' : '';
+          els.speedHelp.title = 'LiteTube Speed Bridge is not responding' + reason +
+            '. Reload the extension in chrome://extensions, then refresh LiteTube.';
+        }
+      }
+
+      if (needsExtendedRate && !bridgeHintShown) {
+        bridgeHintShown = true;
+        toast('4× needs LiteTube Speed Bridge. Tap “Enable 4×” for setup.');
+      }
     });
   } else if (els.speedHelp) {
     els.speedHelp.hidden = true;
+    els.speedHelp.removeAttribute('title');
   }
 }
 
@@ -1895,6 +1910,16 @@ function handleSpeedSelection() {
   setSpeed(+els.speed.value);
 }
 els.speed.addEventListener('change', handleSpeedSelection);
+if (els.speedHelp) {
+  els.speedHelp.addEventListener('click', e => {
+    e.preventDefault();
+    const help = document.querySelector('.header-help');
+    if (help) {
+      help.open = true;
+      help.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  });
+}
 els.quality.addEventListener('change', () => {
   prefQuality = els.quality.value;
   store.set('quality', prefQuality);
