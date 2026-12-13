@@ -497,7 +497,7 @@ function applyPlaybackRate(speed) {
   const requested = Math.min(4, Math.max(0.25, Number(speed) || 1));
   const requestSeq = ++rateRequestSeq;
 
-  // Fast mode uses a real HTMLVideoElement and supports every listed rate.
+  // Fast mode uses its own HTMLVideoElement and does not use the YouTube bridge.
   if (fastOn && fastV) {
     try { fastV.playbackRate = requested; } catch {}
     return;
@@ -506,62 +506,63 @@ function applyPlaybackRate(speed) {
   const nativeRates = availableNativeRates();
   const needsExtendedRate = requested > 2 ||
     (nativeRates.length > 0 && !nativeRates.some(value => Math.abs(value - requested) < 0.01));
-  const needsBridge = needsExtendedRate || bridgeActive || bridgeRequestsPending > 0;
+
+  // Once the bridge is active, let it be the only speed controller. Sending
+  // the same change to both the YouTube API and the real video element can
+  // make YouTube restore its previous rate while the extension is applying
+  // the new one (most noticeable when moving from >2x back to a lower rate).
+  const useBridge = needsExtendedRate || bridgeActive || bridgeRequestsPending > 0;
 
   const applyNativeRate = () => {
     if (requestSeq !== rateRequestSeq || !ready || !player || fastOn) return;
-    // Pass the requested value directly. The YouTube API chooses its valid
-    // fallback rate; pre-selecting a "nearest" value can choose an unsupported
-    // speed and prevent later changes from being applied correctly.
     try { player.setPlaybackRate(requested); } catch {}
   };
 
-  // Apply immediately and once more after the iframe processes the request.
-  // A newer user selection invalidates this retry.
-  applyNativeRate();
-  setTimeout(applyNativeRate, 280);
-
-  if (needsBridge) {
-    bridgeRequestsPending++;
-    bridgeSetRate(requested).then(res => {
-      bridgeRequestsPending = Math.max(0, bridgeRequestsPending - 1);
-
-      // Ignore responses for older selections. A stale failure must not mark
-      // a working bridge as unavailable, and a stale success must not hide a
-      // warning for the latest selection.
-      if (requestSeq !== rateRequestSeq || !ready || !player || rate !== requested || fastOn) return;
-
-      if (res && res.ok) {
-        bridgeActive = true;
-        bridgeHintShown = false;
-        if (els.speedHelp) {
-          els.speedHelp.hidden = true;
-          els.speedHelp.removeAttribute('title');
-        }
-        return;
-      }
-
-      bridgeActive = false;
-      if (els.speedHelp) {
-        els.speedHelp.hidden = !needsExtendedRate;
-        if (needsExtendedRate) {
-          const reason = res && res.reason ? ' (' + res.reason + ')' : '';
-          els.speedHelp.title = 'LiteTube Speed Bridge is not responding' + reason +
-            '. Reload the extension in chrome://extensions, then refresh LiteTube.';
-        }
-      }
-
-      if (needsExtendedRate && !bridgeHintShown) {
-        bridgeHintShown = true;
-        toast('4× needs LiteTube Speed Bridge. Tap “Enable 4×” for setup.');
-      }
-    });
-  } else if (els.speedHelp) {
-    els.speedHelp.hidden = true;
-    els.speedHelp.removeAttribute('title');
+  if (!useBridge) {
+    applyNativeRate();
+    // The iframe can process the player API call asynchronously.
+    setTimeout(applyNativeRate, 280);
+    return;
   }
-}
 
+  bridgeRequestsPending++;
+  bridgeSetRate(requested).then(res => {
+    bridgeRequestsPending = Math.max(0, bridgeRequestsPending - 1);
+
+    // Only the newest selection may update bridge state or the fallback.
+    if (requestSeq !== rateRequestSeq || !ready || !player || rate !== requested || fastOn) return;
+
+    // A positive acknowledgement must come from a frame that actually
+    // contains the video element, not merely an old/empty YouTube frame.
+    if (res && res.ok && res.foundVideo) {
+      bridgeActive = true;
+      bridgeHintShown = false;
+      if (els.speedHelp) {
+        els.speedHelp.hidden = true;
+        els.speedHelp.removeAttribute('title');
+      }
+      return;
+    }
+
+    bridgeActive = false;
+    // Keep normal YouTube speeds usable if the extension is unavailable.
+    applyNativeRate();
+
+    if (els.speedHelp) {
+      els.speedHelp.hidden = !needsExtendedRate;
+      if (needsExtendedRate) {
+        const reason = res && res.reason ? ' (' + res.reason + ')' : '';
+        els.speedHelp.title = 'LiteTube Speed Bridge is not responding' + reason +
+          '. Reload the extension in chrome://extensions, then refresh LiteTube.';
+      }
+    }
+
+    if (needsExtendedRate && !bridgeHintShown) {
+      bridgeHintShown = true;
+      toast('4× needs LiteTube Speed Bridge. Tap “Enable 4×” for setup.');
+    }
+  });
+}
 function setSpeed(r) {
   r = Math.min(4, Math.max(0.25, Number(r) || 1));
   rate = r;
