@@ -532,9 +532,10 @@ function applyPlaybackRate(speed) {
     // Only the newest selection may update bridge state or the fallback.
     if (requestSeq !== rateRequestSeq || !ready || !player || rate !== requested || fastOn) return;
 
-    // A positive acknowledgement must come from a frame that actually
-    // contains the video element, not merely an old/empty YouTube frame.
-    if (res && res.ok && res.foundVideo) {
+    // The service worker prefers a frame with a video when one exists. An
+    // acknowledged frame without a video can still retain this rate through
+    // its MutationObserver while YouTube is creating the video element.
+    if (res && res.ok) {
       bridgeActive = true;
       bridgeHintShown = false;
       if (els.speedHelp) {
