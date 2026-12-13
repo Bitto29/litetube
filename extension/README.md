@@ -1,6 +1,6 @@
 # LiteTube Speed Bridge
 
-This optional Chrome/Edge extension lets LiteTube's existing speed selector apply playback speeds up to **4×** to the real video element inside the YouTube embed. LiteTube keeps using the normal YouTube player. It does not download or proxy video streams.
+This optional Chrome/Edge extension lets LiteTube's existing speed selector apply playback speeds up to **4×** to the real video element inside the YouTube embed. Version 1.3.3 also makes the extension the sole speed controller once active, preventing YouTube's native speed API from racing the extension when lowering speed. LiteTube keeps using the normal YouTube player. It does not download or proxy video streams.
 
 ## Why an extension is needed
 
