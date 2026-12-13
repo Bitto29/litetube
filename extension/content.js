@@ -8,7 +8,8 @@
     'litetube-bitto29s-projects.vercel.app',
     'litetube-git-main-bitto29s-projects.vercel.app',
     'litetube29-bitto29s-projects.vercel.app',
-    'litetube29-git-main-bitto29s-projects.vercel.app'
+    'litetube29-git-main-bitto29s-projects.vercel.app',
+    'bitto29.github.io'
   ]);
   const isLiteTube = isTopFrame && LITETUBE_HOSTS.has(location.hostname);
 
