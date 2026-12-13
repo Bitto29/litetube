@@ -1,7 +1,9 @@
-// Route the requested speed directly to the YouTube embed frame. Targeting
-// frameId avoids sending the command to unrelated frames in the same tab.
+// Route speed changes to every YouTube embed frame, then acknowledge the
+// frame that actually contains a video. A stale/empty iframe may respond first,
+// so do not treat the first generic acknowledgement as the active player.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.type !== 'LITETUBE_SET_RATE') return;
+
   const tabId = sender.tab && sender.tab.id;
   if (tabId == null) {
     sendResponse({ ok: false, reason: 'No originating browser tab.' });
@@ -33,23 +35,42 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     let pending = targets.length;
-    let replied = false;
+    let bestVideo = null;
+    let bestAny = null;
     let lastReason = 'The YouTube frame did not respond.';
+
+    const finishOne = (response, error, frameId) => {
+      if (response && response.ok) {
+        const candidate = { ...response, frameId };
+        if (response.foundVideo) {
+          if (!bestVideo) bestVideo = candidate;
+        } else if (!bestAny) {
+          bestAny = candidate;
+        }
+      } else if (error) {
+        lastReason = 'The LiteTube frame helper did not load. Reload the extension and LiteTube.';
+      } else if (response && response.reason) {
+        lastReason = response.reason;
+      }
+
+      pending--;
+      if (pending !== 0) return;
+
+      // Prefer a real video frame. If the video element is still being created,
+      // an acknowledged frame can still retain the requested rate via its
+      // MutationObserver and apply it when the element appears.
+      const chosen = bestVideo || bestAny;
+      if (chosen) {
+        sendResponse(chosen);
+      } else {
+        sendResponse({ ok: false, reason: lastReason });
+      }
+    };
 
     targets.forEach(frame => {
       chrome.tabs.sendMessage(tabId, frameMessage, { frameId: frame.frameId }, response => {
         const error = chrome.runtime.lastError;
-        if (!replied && response && response.ok) {
-          replied = true;
-          sendResponse({ ...response, frameId: frame.frameId });
-          return;
-        }
-
-        if (error) lastReason = 'The LiteTube frame helper did not load. Reload the extension and LiteTube.';
-        else if (response && response.reason) lastReason = response.reason;
-
-        pending -= 1;
-        if (!replied && pending === 0) sendResponse({ ok: false, reason: lastReason });
+        finishOne(response, error, frame.frameId);
       });
     });
   });
